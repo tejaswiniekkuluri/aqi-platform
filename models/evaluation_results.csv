@@ -1,0 +1,4 @@
+horizon,model_rmse,baseline_rmse,improvement_pct,test_size
+24,31.42,31.68,0.8,1706
+48,31.72,35.11,9.6,1703
+72,32.53,36.27,10.3,1699

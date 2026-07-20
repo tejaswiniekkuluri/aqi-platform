@@ -110,7 +110,9 @@ live_result = st.session_state.live_result
 
 if use_live_search:
     note_text = f" ({live_result['note']})" if live_result.get("note") else ""
-    st.success(f"📍 Showing live data for **{live_result['resolved_location']}, {live_result['admin1']}**{note_text} — station: {live_result['station_name']}")
+    distance = live_result.get("distance_km")
+    distance_text = f" · nearest real station {distance:.0f} km away" if distance is not None and distance > 15 else ""
+    st.success(f"📍 Showing live air quality for **{live_result['resolved_location']}, {live_result['admin1']}**{note_text} — station: {live_result['station_name']}{distance_text}")
     st.caption("⚡ Quick Estimate mode: real live sensor + weather data with trend-based projection. Not the full ML-validated model (that's only trained for Delhi/R K Puram currently).")
 
 if use_live_search:

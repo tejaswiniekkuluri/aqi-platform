@@ -1,0 +1,4 @@
+city,horizon,model_rmse,baseline_rmse,improvement_pct,test_size
+delhi,24,31.42,31.68,0.8,1706
+delhi,48,31.72,35.11,9.6,1703
+delhi,72,32.53,36.27,10.3,1699

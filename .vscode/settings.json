@@ -1,0 +1,7 @@
+{
+  "terminal.integrated.cwd": "C:\\Users\\tejaswiniekkuluri\\OneDrive\\Documents\\OneDrive\\Desktop\\aqi-platform\\aqi-platform",
+  "terminal.integrated.env.windows": {
+    "PATH": "C:\\Users\\tejaswiniekkuluri\\OneDrive\\Documents\\OneDrive\\Desktop\\aqi-platform\\aqi-platform\\venv\\Scripts;${env:PATH}"
+  },
+  "python.defaultInterpreterPath": "C:\\Users\\tejaswiniekkuluri\\OneDrive\\Documents\\OneDrive\\Desktop\\aqi-platform\\aqi-platform\\venv\\Scripts\\python.exe"
+}

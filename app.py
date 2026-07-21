@@ -3,15 +3,19 @@ India Air Quality Intelligence Platform - Streamlit Citizen Interface
 Flagship: full ML-validated forecast for Delhi (R K Puram)
 Live search: any Indian city, real data, trend-based Quick Estimate
 """
-import streamlit as st
-import pandas as pd
-import numpy as np
-import joblib
+from datetime import timedelta
+
 import folium
+import joblib
+import pandas as pd
+import streamlit as st
 from streamlit_folium import st_folium
-from datetime import datetime, timedelta
+
+from src.alert_engine import generate_alerts
+from src.attribution_agent import calculate_source_apportionment, generate_attribution
 
 st.set_page_config(page_title="India Air Quality Intelligence", page_icon="🌫️", layout="wide")
+
 
 @st.cache_data
 def load_data():
@@ -22,12 +26,17 @@ def load_data():
     df = pm25.merge(weather, on="datetime", how="inner").sort_values("datetime").reset_index(drop=True)
     return df
 
+
 @st.cache_resource
 def load_models():
     models = {}
     for horizon in [24, 48, 72]:
-        models[horizon] = joblib.load(f"models/xgb_pm25_{horizon}h.pkl")
+        try:
+            models[horizon] = joblib.load(f"models/xgb_pm25_delhi_{horizon}h.pkl")
+        except FileNotFoundError:
+            models[horizon] = joblib.load(f"models/xgb_pm25_{horizon}h.pkl")
     return models
+
 
 def get_aqi_category(pm25_value):
     if pm25_value <= 30:
@@ -43,6 +52,7 @@ def get_aqi_category(pm25_value):
     else:
         return "Severe", "#7e0023"
 
+
 def build_features_for_latest(df):
     df = df.copy()
     df["hour"] = df["datetime"].dt.hour
@@ -56,6 +66,25 @@ def build_features_for_latest(df):
     df["pm25_roll_mean_72"] = df["pm25"].shift(1).rolling(72).mean()
     return df.iloc[[-1]]
 
+
+def build_attribution_context(current_pm25, current_time, weather_values, recent_series, apportionment):
+    return {
+        "current_pm25": round(float(current_pm25), 1),
+        "current_time": current_time.strftime("%A, %I:%M %p") if hasattr(current_time, "strftime") else str(current_time),
+        "temperature_c": weather_values.get("temperature_2m", "unknown"),
+        "humidity_pct": weather_values.get("relative_humidity_2m", "unknown"),
+        "wind_speed_kmh": weather_values.get("wind_speed_10m", "unknown"),
+        "wind_direction_deg": weather_values.get("wind_direction_10m", "unknown"),
+        "24h_avg_pm25": round(float(recent_series.mean()), 1),
+        "24h_min_pm25": round(float(recent_series.min()), 1),
+        "24h_max_pm25": round(float(recent_series.max()), 1),
+        "is_weekend": current_time.dayofweek >= 5 if hasattr(current_time, "dayofweek") else False,
+        "hour_of_day": current_time.hour if hasattr(current_time, "hour") else 0,
+        "month": current_time.month if hasattr(current_time, "month") else 1,
+        "apportionment": apportionment,
+    }
+
+
 FEATURE_COLS = [
     "hour", "day_of_week", "month", "is_weekend",
     "temperature_2m", "relative_humidity_2m", "wind_speed_10m",
@@ -65,15 +94,87 @@ FEATURE_COLS = [
     "pm25_roll_mean_24", "pm25_roll_std_24", "pm25_roll_mean_72",
 ]
 
+LANGUAGES = [
+    "English",
+    "Hindi (हिन्दी)",
+    "Marathi (मराठी)",
+    "Telugu (తెలుగు)",
+    "Tamil (தமிழ்)",
+    "Bengali (বাংলা)",
+]
+
+
+PLAIN_TERMS = {
+    "English": {
+        "Good": "The air is clean and safe for everyone, including outdoor exercise.",
+        "Satisfactory": "Air quality is acceptable for most people.",
+        "Moderate": "Breathing may be uncomfortable for sensitive people (kids, elderly, asthma). Fine for most healthy adults.",
+        "Poor": "Most people may notice mild effects like throat irritation. Sensitive groups should limit outdoor time.",
+        "Very Poor": "Health risk for everyone. Avoid outdoor activity, especially exercise.",
+        "Severe": "Serious health risk for everyone. Stay indoors if possible.",
+    },
+    "Hindi": {
+        "Good": "हवा साफ है और सभी के लिए सुरक्षित है, बाहरी व्यायाम के लिए भी।",
+        "Satisfactory": "हवा की गुणवत्ता अधिकांश लोगों के लिए स्वीकार्य है।",
+        "Moderate": "संवेदनशील लोगों को लंबे समय तक बाहर मेहनत करने से बचना चाहिए।",
+        "Poor": "अधिकांश लोगों को हल्की परेशानी हो सकती है; संवेदनशील लोग बाहर का समय कम करें।",
+        "Very Poor": "सभी के लिए स्वास्थ्य जोखिम है। बाहरी गतिविधि से बचें।",
+        "Severe": "सभी के लिए गंभीर स्वास्थ्य जोखिम है। संभव हो तो घर के अंदर रहें।",
+    },
+    "Marathi": {
+        "Good": "हवा स्वच्छ आहे आणि बाहेरील व्यायामासह सर्वांसाठी सुरक्षित आहे.",
+        "Satisfactory": "हवेची गुणवत्ता बहुतेक लोकांसाठी स्वीकार्य आहे.",
+        "Moderate": "संवेदनशील व्यक्तींनी बाहेरील दीर्घकाळ श्रम कमी करावेत.",
+        "Poor": "बहुतेक लोकांना सौम्य त्रास होऊ शकतो; संवेदनशील व्यक्तींनी बाहेरचा वेळ कमी करावा.",
+        "Very Poor": "सर्वांसाठी आरोग्याचा धोका आहे. बाहेरील क्रिया टाळा.",
+        "Severe": "सर्वांसाठी गंभीर आरोग्याचा धोका आहे. शक्य असल्यास घरात राहा.",
+    },
+    "Telugu": {
+        "Good": "గాలి శుభ్రంగా ఉంది మరియు బయట వ్యాయామం సహా అందరికీ సురక్షితం.",
+        "Satisfactory": "గాలి నాణ్యత చాలా మందికి ఆమోదయోగ్యంగా ఉంది.",
+        "Moderate": "సున్నితమైన వర్గాలు ఎక్కువసేపు బయట శ్రమించకుండా ఉండాలి.",
+        "Poor": "చాలా మందికి స్వల్ప అసౌకర్యం కలగవచ్చు; సున్నితమైన వర్గాలు బయట సమయాన్ని తగ్గించాలి.",
+        "Very Poor": "అందరికీ ఆరోగ్య ప్రమాదం ఉంది. బయట కార్యకలాపాలను నివారించండి.",
+        "Severe": "అందరికీ తీవ్రమైన ఆరోగ్య ప్రమాదం ఉంది. సాధ్యమైనంత వరకు ఇంట్లో ఉండండి.",
+    },
+    "Tamil": {
+        "Good": "காற்று சுத்தமாக உள்ளது; வெளிப்புற உடற்பயிற்சி உட்பட அனைவருக்கும் பாதுகாப்பானது.",
+        "Satisfactory": "காற்றுத் தரம் பெரும்பாலானவர்களுக்கு ஏற்றதாக உள்ளது.",
+        "Moderate": "உணர்திறன் உள்ளவர்கள் நீண்ட நேர வெளிப்புற உழைப்பை குறைக்க வேண்டும்.",
+        "Poor": "பலருக்கு லேசான அசௌகரியம் ஏற்படலாம்; உணர்திறன் உள்ளவர்கள் வெளியில் செலவிடும் நேரத்தை குறைக்க வேண்டும்.",
+        "Very Poor": "அனைவருக்கும் ஆரோக்கிய ஆபத்து உள்ளது. வெளிப்புற செயல்பாடுகளை தவிர்க்கவும்.",
+        "Severe": "அனைவருக்கும் தீவிர ஆரோக்கிய ஆபத்து உள்ளது. முடிந்தால் வீட்டுக்குள் இருங்கள்.",
+    },
+    "Bengali": {
+        "Good": "বাতাস পরিষ্কার এবং বাইরে ব্যায়ামসহ সবার জন্য নিরাপদ।",
+        "Satisfactory": "বায়ুর মান বেশিরভাগ মানুষের জন্য গ্রহণযোগ্য।",
+        "Moderate": "সংবেদনশীল ব্যক্তিদের দীর্ঘ সময় বাইরে পরিশ্রম কমানো উচিত।",
+        "Poor": "বেশিরভাগ মানুষের হালকা অস্বস্তি হতে পারে; সংবেদনশীল ব্যক্তিরা বাইরে সময় কমান।",
+        "Very Poor": "সবার জন্য স্বাস্থ্যঝুঁকি আছে। বাইরের কাজ এড়িয়ে চলুন।",
+        "Severe": "সবার জন্য গুরুতর স্বাস্থ্যঝুঁকি। সম্ভব হলে ঘরের ভিতরে থাকুন।",
+    },
+}
+
+
+def language_key(language):
+    return (language or "English").split(" ", 1)[0]
+
+
+def plain_terms_for(category, language):
+    texts = PLAIN_TERMS.get(language_key(language), PLAIN_TERMS["English"])
+    return texts.get(category, PLAIN_TERMS["English"].get(category, "Check current conditions before outdoor activity."))
+
+
 st.title("🌫️ India Air Quality Intelligence")
 st.caption("Real-time PM2.5 monitoring — full ML forecasting for Delhi (R K Puram), live search for any other Indian city")
+st.sidebar.success("Updated build loaded: multilingual alerts + source estimates")
 
 if "live_result" not in st.session_state:
     st.session_state.live_result = None
 if "search_mode" not in st.session_state:
     st.session_state.search_mode = False
 
-search_col1, search_col2 = st.columns([3, 1])
+search_col1, search_col2, search_col3 = st.columns([3, 1, 1])
 with search_col1:
     searched_city = st.text_input(
         "🔍 Search any Indian city (or leave blank for Delhi flagship view)",
@@ -83,6 +184,8 @@ with search_col2:
     st.write("")
     st.write("")
     search_clicked = st.button("Search")
+with search_col3:
+    language = st.selectbox("Language", LANGUAGES)
 
 if search_clicked and searched_city.strip():
     from src.live_city_search import get_live_city_data
@@ -119,8 +222,12 @@ if use_live_search:
     current_pm25 = live_result["current_pm25"]
     current_time = live_result["current_time"]
     category, color = get_aqi_category(current_pm25)
-    live_weather = live_result["weather"]
+    live_weather = live_result["weather"] or {}
     live_forecasts = live_result["forecasts"]
+    apportionment = live_result.get("apportionment", {})
+    recent_for_context = live_result["recent_data"]["pm25"].tail(24)
+    context_weather = live_weather
+    location_name = f"{live_result['resolved_location']}, {live_result['admin1']}"
 else:
     df = load_data()
     models = load_models()
@@ -128,6 +235,21 @@ else:
     current_pm25 = latest["pm25"]
     current_time = latest["datetime"]
     category, color = get_aqi_category(current_pm25)
+    context_weather = {
+        "temperature_2m": round(float(latest["temperature_2m"]), 1),
+        "relative_humidity_2m": round(float(latest["relative_humidity_2m"]), 1),
+        "wind_speed_10m": round(float(latest["wind_speed_10m"]), 1),
+        "wind_direction_10m": round(float(latest["wind_direction_10m"]), 1),
+    }
+    apportionment = calculate_source_apportionment(
+        current_pm25,
+        latest["wind_speed_10m"],
+        latest["wind_direction_10m"],
+        current_time.hour,
+        current_time.month,
+    )
+    recent_for_context = df.iloc[-24:]["pm25"]
+    location_name = "R K Puram, Delhi"
 
 col1, col2, col3 = st.columns(3)
 with col1:
@@ -137,15 +259,17 @@ with col2:
 with col3:
     st.metric("Last updated", current_time.strftime("%d %b, %I:%M %p"))
 
-category_explainer = {
-    "Good": "The air is clean and safe for everyone, including outdoor exercise.",
-    "Satisfactory": "Air quality is acceptable for most people.",
-    "Moderate": "Breathing may be uncomfortable for sensitive people (kids, elderly, asthma). Fine for most healthy adults.",
-    "Poor": "Most people may notice mild effects like throat irritation. Sensitive groups should limit outdoor time.",
-    "Very Poor": "Health risk for everyone. Avoid outdoor activity, especially exercise.",
-    "Severe": "Serious health risk for everyone. Stay indoors if possible.",
-}
-st.markdown(f"##### 🫁 In plain terms: {category_explainer.get(category, '')}")
+plain_terms_text = plain_terms_for(category, language)
+st.markdown(f"##### 🫁 In plain terms: {plain_terms_text}")
+if language != "English":
+    instant_context = build_attribution_context(
+        current_pm25,
+        current_time,
+        context_weather,
+        recent_for_context,
+        apportionment,
+    )
+    st.info(generate_attribution(instant_context, language=language))
 
 st.markdown("###### Where this sits on the scale")
 scale_cols = st.columns(6)
@@ -196,6 +320,15 @@ for i, result in enumerate(forecast_results):
 
 st.divider()
 
+st.subheader("Source Contribution Estimate")
+st.caption("Heuristic demo estimate — not validated ground-truth source apportionment.")
+source_cols = st.columns(4)
+for i, (source, pct) in enumerate(apportionment.items()):
+    with source_cols[i % 4]:
+        st.metric(source, f"{pct:.1f}%")
+
+st.divider()
+
 if use_live_search:
     st.subheader("Recent Readings")
     recent_live = live_result["recent_data"]
@@ -242,66 +375,31 @@ advisory_map = {
 }
 st.warning(advisory_map.get(category, "Check current conditions before outdoor activity."))
 
+st.subheader("Public Alerts")
+for alert in generate_alerts(current_pm25, forecast_results):
+    st.warning(f"{alert['when']} — {alert['level']}: {alert['pm25']} µg/m³. {alert['message']}")
+
 st.divider()
 
 st.subheader("Why is the air quality like this?")
+st.caption(f"Explanation language: {language}")
 
-if st.button("Explain current conditions"):
+context = build_attribution_context(
+    current_pm25,
+    current_time,
+    context_weather,
+    recent_for_context,
+    apportionment,
+)
+
+if language != "English":
+    st.info(generate_attribution(context, forecast_results[0]["pm25"], language=language))
+
+if st.button(f"Explain current conditions in {language}"):
     with st.spinner("Analyzing conditions..."):
-        import os
-        from google import genai
-        from dotenv import load_dotenv
-        load_dotenv()
-
-        client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
-
-        if use_live_search:
-            location_name = f"{live_result['resolved_location']}, {live_result['admin1']}"
-            w = live_weather or {}
-            temp = w.get("temperature_2m", "unknown")
-            humidity = w.get("relative_humidity_2m", "unknown")
-            wind_speed = w.get("wind_speed_10m", "unknown")
-            wind_dir = w.get("wind_direction_10m", "unknown")
-            recent_series = live_result["recent_data"]["pm25"]
-            day_of_week_str = current_time.strftime("%A") if hasattr(current_time, "strftime") else "unknown"
-            hour_val = current_time.hour if hasattr(current_time, "hour") else 0
-            is_weekend_val = current_time.dayofweek >= 5 if hasattr(current_time, "dayofweek") else False
-        else:
-            location_name = "R K Puram, Delhi"
-            temp = latest["temperature_2m"]
-            humidity = latest["relative_humidity_2m"]
-            wind_speed = latest["wind_speed_10m"]
-            wind_dir = latest["wind_direction_10m"]
-            recent_series = df.iloc[-24:]["pm25"]
-            day_of_week_str = current_time.strftime("%A")
-            hour_val = current_time.hour
-            is_weekend_val = current_time.dayofweek >= 5
-
-        prompt = f"""You are an air quality analyst for India. Based on the following REAL sensor and weather data, explain in plain, non-technical language why PM2.5 pollution is at its current level and what's likely driving it.
-
-CURRENT CONDITIONS ({location_name}):
-- PM2.5 right now: {current_pm25:.1f} µg/m³
-- Time: {day_of_week_str}, {current_time.strftime('%I:%M %p') if hasattr(current_time, 'strftime') else ''}
-- Temperature: {temp}°C
-- Humidity: {humidity}%
-- Wind speed: {wind_speed} km/h
-- Wind direction: {wind_dir}°
-- Recent average: {recent_series.mean():.1f} µg/m³ (range: {recent_series.min():.1f}-{recent_series.max():.1f})
-- Is weekend: {is_weekend_val}
-- Hour of day: {hour_val}:00
-
-Write a short explanation (3-4 sentences) covering:
-1. Whether current pollution is low/moderate/high/severe (use Indian AQI/CPCB standard categories)
-2. The most likely contributing factors given time of day, wind conditions, and weekday/weekend pattern
-3. A simple, practical health recommendation
-
-Be specific and reference the actual numbers given. Do not make up data not provided above."""
-
-        response = client.models.generate_content(
-            model="gemini-flash-latest",
-            contents=prompt,
-        )
-        st.info(response.text)
+        explanation = generate_attribution(context, forecast_results[0]["pm25"], language=language)
+        st.info(explanation)
+        st.caption(f"Location: {location_name}. Source split is a labelled heuristic estimate.")
 
 st.divider()
 st.caption("Built for ET AI Hackathon 2026 | Data: OpenAQ (CPCB stations) + Open-Meteo | Model: XGBoost (Delhi flagship) + Live trend estimate (other cities) | Attribution: Gemini API")

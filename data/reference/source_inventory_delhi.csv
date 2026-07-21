@@ -1,0 +1,6 @@
+sector,app_sector,reference_pm25_range_pct,reference_midpoint_pct,source_note
+Transport,Vehicular Exhaust,17-30,23.5,"TERI-ARAI / PIB-reported Delhi PM2.5 range: transport 17-28% dispersion and 20-30% receptor model"
+Industry,Industrial Emissions,20-30,25.0,"TERI-ARAI / PIB-reported Delhi PM2.5 range: industry 22-30% dispersion and about 20% receptor model"
+Biomass and agricultural burning,Stubble / Biomass Burning,14-23,18.5,"TERI-ARAI source apportionment range; episodic agricultural burning can exceed period averages during Oct-Nov"
+Dust: soil road and construction,Construction & Road Dust,16-38,27.0,"TERI-ARAI / PIB-reported Delhi PM2.5 range: dust 17-38% dispersion and 16-35% receptor model"
+Other and secondary particulates,Not modelled separately,8-21,14.5,"Other sources and secondary aerosols are reported in literature but are not yet separate app sectors"
